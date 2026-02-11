@@ -74,16 +74,25 @@ def crack_time(bits: float) -> str:
     return "ages"
 
 
-def evaluate(pw: str) -> dict:
+def load_wordlist(path: str) -> set[str]:
+    """Read a password wordlist (one per line) to supplement the built-in COMMON set."""
+    with open(path, encoding="utf-8", errors="ignore") as f:
+        return {ln.strip().lower() for ln in f if ln.strip()}
+
+
+def evaluate(pw: str, common: set[str] | None = None) -> dict:
+    common = COMMON if common is None else common
     notes: list[str] = []
     bits = entropy_bits(pw)
     score = min(100, bits * 1.4)
 
     normalised = pw.lower().translate(LEET)
-    if pw.lower() in COMMON or normalised in COMMON:
+    if pw.lower() in common or normalised in common:
         notes.append("matches a very common password")
         score = min(score, 10)
     else:
+        # Exact membership uses the full (possibly large) set above; the substring
+        # scan only runs over the small curated COMMON list to stay fast.
         for word in COMMON:
             if len(word) >= 4 and (word in pw.lower() or word in normalised):
                 notes.append(f"contains the common word '{word}'")
@@ -132,19 +141,28 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Estimate password strength.")
     ap.add_argument("-p", "--password", help="password to test (visible in shell history)")
     ap.add_argument("-f", "--file", help="file with one password per line, or '-' for stdin")
+    ap.add_argument("-w", "--wordlist", help="extra common-password list to reject (merged with built-ins)")
+    ap.add_argument("--min-score", type=int, default=60, help="lowest passing score for the exit code (default 60)")
     ap.add_argument("-j", "--json", action="store_true")
     args = ap.parse_args(argv)
+
+    common = COMMON
+    if args.wordlist:
+        try:
+            common = COMMON | load_wordlist(args.wordlist)
+        except OSError as e:
+            ap.error(f"cannot read wordlist: {e}")
 
     if args.file:
         src = sys.stdin if args.file == "-" else open(args.file, encoding="utf-8", errors="ignore")
         with src:
-            results = [{"password_sha_prefix": None, **evaluate(line.rstrip("\n"))} for line in src if line.strip()]
+            results = [{"password_sha_prefix": None, **evaluate(line.rstrip("\n"), common)} for line in src if line.strip()]
         print(json.dumps(results, indent=2) if args.json else
               "\n".join(f"{r['rating']:<12} score={r['score']:<3} {r['estimated_crack_time']}" for r in results))
-        return 0
+        return 0 if all(r["score"] >= args.min_score for r in results) else 1
 
     pw = args.password if args.password is not None else getpass.getpass("password: ")
-    result = evaluate(pw)
+    result = evaluate(pw, common)
     if args.json:
         print(json.dumps(result, indent=2))
     else:
@@ -157,7 +175,7 @@ def main(argv: list[str] | None = None) -> int:
             print("notes    :")
             for n in result["notes"]:
                 print(f"  - {n}")
-    return 0 if result["score"] >= 60 else 1
+    return 0 if result["score"] >= args.min_score else 1
 
 
 if __name__ == "__main__":
